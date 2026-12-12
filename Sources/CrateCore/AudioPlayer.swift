@@ -40,12 +40,23 @@ public protocol AudioPlayer: AnyObject {
     /// nil plays on to the end of the file. A position after the end
     /// jumps back to the start. `load` clears it.
     func setLoop(_ loop: PracticeLoop?)
+    /// Hi-Fi Direct Mode: bypasses ReplayGain attenuation & software limiter,
+    /// matches hardware output sample rate to file native rate, and enables
+    /// mastering-grade SRC when resampling is unavoidable.
+    var hiFiDirectMode: Bool { get set }
+    /// Real-time audio stream quality info for the currently loaded file.
+    var streamQuality: AudioStreamQuality? { get }
 }
 
 public extension AudioPlayer {
     func preload(_ url: URL?, gain: Double) {}
     func setTempo(_ tempo: Double, pitch cents: Double) {}
     func setLoop(_ loop: PracticeLoop?) {}
+    var hiFiDirectMode: Bool {
+        get { false }
+        set {}
+    }
+    var streamQuality: AudioStreamQuality? { nil }
 
     func load(_ url: URL) throws { try load(url, gain: 0) }
     func preload(_ url: URL?) { preload(url, gain: 0) }

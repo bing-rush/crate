@@ -106,6 +106,26 @@ public final class AVAudioEngineBackend: AudioPlayer {
     /// rather than a skip.
     private var currentFinished = false
     private var storedVolume: Float = 1
+    /// Hi-Fi Direct Mode (default ON): native sample-rate switching + pure
+    /// direct signal path (no ReplayGain attenuation or software limiter).
+    public var hiFiDirectMode: Bool = true {
+        didSet {
+            guard hiFiDirectMode != oldValue, let current else { return }
+            let pos = currentTime
+            let wasPlaying = playing
+            connectedFileFormat = nil
+            try? connect(for: current.file, url: current.url)
+            apply(gain: hiFiDirectMode ? 0 : current.gain)
+            restart(current.with(offset: pos, generation: generation, loop: current.loop))
+            if wasPlaying { play() }
+        }
+    }
+    public private(set) var streamQuality: AudioStreamQuality?
+    /// Tracks whether the currently connected graph bypassed DSP nodes.
+    private var connectedDirectChain = false
+    /// Prevents configuration-change callback from re-entering while we
+    /// intentionally switch the hardware nominal sample rate.
+    private var switchingSampleRate = false
     /// Only written in init and read in deinit, hence the unsafe opt-out.
     nonisolated(unsafe) private var configurationObserver: (any NSObjectProtocol)?
 
@@ -183,8 +203,8 @@ public final class AVAudioEngineBackend: AudioPlayer {
         announced = nil
         framesBeforeCurrent = 0
         currentFinished = false
-        try connect(for: file)
-        apply(gain: gain)
+        try connect(for: file, url: url)
+        apply(gain: hiFiDirectMode ? 0 : gain)
         schedule(current!)
     }
 
@@ -210,9 +230,18 @@ public final class AVAudioEngineBackend: AudioPlayer {
     }
 
     public func setTempo(_ tempo: Double, pitch cents: Double) {
+        let wasBypassed = timePitch.bypass
         timePitch.rate = Float(tempo)
         timePitch.pitch = Float(cents)
         timePitch.bypass = tempo == 1 && cents == 0
+        if hiFiDirectMode, wasBypassed != timePitch.bypass, let current {
+            let pos = currentTime
+            let wasPlaying = playing
+            connectedFileFormat = nil
+            try? connect(for: current.file, url: current.url)
+            restart(current.with(offset: pos, generation: generation, loop: current.loop))
+            if wasPlaying { play() }
+        }
     }
 
     public func setLoop(_ loop: PracticeLoop?) {
@@ -287,31 +316,68 @@ public final class AVAudioEngineBackend: AudioPlayer {
         playing = false
     }
 
-    private func connect(for file: AVAudioFile) throws {
+    private func connect(for file: AVAudioFile, url: URL? = nil) throws {
         let fileFormat = file.processingFormat
-        if let connectedFileFormat, Self.compatible(fileFormat, connectedFileFormat) { return }
-        // The chain runs at the output device's rate and the player node
-        // converts the file to it. Connected at the file's rate, the
-        // mixer converted, and it took a whole number of frames for each
-        // of its render cycles: 471 for the 470.4 that 512 frames at
-        // 48 kHz are at 44.1 kHz, so such a file played 0.13 % fast
-        // (60 s in 59.93 s, measured; 2 cents sharp).
-        let deviceRate = engine.outputNode.outputFormat(forBus: 0).sampleRate
-        let format = AVAudioFormat(
-            standardFormatWithSampleRate: deviceRate > 0 ? deviceRate : fileFormat.sampleRate,
+        let wantPureDirect = hiFiDirectMode && timePitch.bypass
+
+        if hiFiDirectMode {
+            switchingSampleRate = true
+            _ = CoreAudioOutputDevice.matchSampleRate(to: fileFormat.sampleRate)
+            // Keep guard briefly while HAL posts async configuration notifications.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.switchingSampleRate = false
+            }
+        }
+
+        let halRate = CoreAudioOutputDevice.defaultOutputDeviceID().flatMap {
+            CoreAudioOutputDevice.nominalSampleRate(deviceID: $0)
+        } ?? 0
+        let engineRate = engine.outputNode.outputFormat(forBus: 0).sampleRate
+        let deviceRate = halRate > 0 ? halRate : (engineRate > 0 ? engineRate : fileFormat.sampleRate)
+
+        let targetFormat = AVAudioFormat(
+            standardFormatWithSampleRate: deviceRate,
             channels: fileFormat.channelCount) ?? fileFormat
+
+        let sameGraph = connectedFileFormat.map { Self.compatible(fileFormat, $0) } == true
+            && connectedFormat.map { Self.compatible(targetFormat, $0) } == true
+            && connectedDirectChain == wantPureDirect
+
+        if let url {
+            streamQuality = CoreAudioOutputDevice.inspectQuality(
+                file: file, url: url, outputRate: deviceRate, directMode: hiFiDirectMode
+            )
+        }
+        if sameGraph { return }
+
         let wasRunning = engine.isRunning
         engine.stop()
         engine.disconnectNodeOutput(node)
         engine.disconnectNodeOutput(timePitch)
         engine.disconnectNodeOutput(gainStage)
         engine.disconnectNodeOutput(limiter)
-        engine.connect(node, to: timePitch, format: format)
-        engine.connect(timePitch, to: gainStage, format: format)
-        engine.connect(gainStage, to: limiter, format: format)
-        engine.connect(limiter, to: engine.mainMixerNode, format: format)
-        connectedFormat = format
+
+        if wantPureDirect {
+            // Pure bit-transparent direct path: zero ReplayGain attenuation,
+            // zero software limiter, zero time-pitch DSP.
+            engine.connect(node, to: engine.mainMixerNode, format: targetFormat)
+        } else if hiFiDirectMode {
+            // Practice tempo/pitch active while keeping ReplayGain & limiter bypassed.
+            engine.connect(node, to: timePitch, format: targetFormat)
+            engine.connect(timePitch, to: engine.mainMixerNode, format: targetFormat)
+        } else {
+            engine.connect(node, to: timePitch, format: targetFormat)
+            engine.connect(timePitch, to: gainStage, format: targetFormat)
+            engine.connect(gainStage, to: limiter, format: targetFormat)
+            engine.connect(limiter, to: engine.mainMixerNode, format: targetFormat)
+        }
+
+        // Enforce mastering-grade SRC & max render quality on output node.
+        CoreAudioOutputDevice.applyMasteringQuality(to: engine.outputNode.audioUnit)
+
+        connectedFormat = targetFormat
         connectedFileFormat = fileFormat
+        connectedDirectChain = wantPureDirect
         engine.prepare()
         if wasRunning { try engine.start() }
     }
@@ -383,7 +449,11 @@ public final class AVAudioEngineBackend: AudioPlayer {
         self.current = next
         self.next = nil
         currentFinished = false
-        apply(gain: next.gain)
+        apply(gain: hiFiDirectMode ? 0 : next.gain)
+        let outRate = connectedFormat?.sampleRate ?? next.sampleRate
+        streamQuality = CoreAudioOutputDevice.inspectQuality(
+            file: next.file, url: next.url, outputRate: outRate, directMode: hiFiDirectMode
+        )
     }
 
     private var nodeRate: Double {
@@ -402,6 +472,7 @@ public final class AVAudioEngineBackend: AudioPlayer {
     /// The output device changed (headphones in, Bluetooth out): the
     /// engine stops and forgets the node's clock. Resume at the same spot.
     private func outputChanged() {
+        if switchingSampleRate { return }
         // The new device may run at another rate: also when nothing is
         // loaded now, or the next file of the old format would keep the
         // chain as it is.
@@ -410,7 +481,7 @@ public final class AVAudioEngineBackend: AudioPlayer {
         let position = currentTime
         let wasPlaying = playing
         playing = false
-        try? connect(for: current.file)
+        try? connect(for: current.file, url: current.url)
         restart(current.with(offset: position, generation: generation, loop: current.loop))
         if wasPlaying { play() }
     }

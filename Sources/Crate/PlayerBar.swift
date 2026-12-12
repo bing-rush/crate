@@ -41,7 +41,33 @@ struct PlayerBar: View {
 
             VStack(spacing: 4) {
                 if let track = model.current {
-                    Text(track.title).lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(track.title).lineLimit(1)
+                        if let q = model.streamQuality {
+                            Button {
+                                model.hiFiDirectMode.toggle()
+                            } label: {
+                                Text(q.badgeText)
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule().fill(
+                                            q.directMode
+                                                ? (q.isHiRes ? Color.orange.opacity(0.22) : Color.green.opacity(0.18))
+                                                : Color.secondary.opacity(0.15)
+                                        )
+                                    )
+                                    .foregroundStyle(
+                                        q.directMode
+                                            ? (q.isHiRes ? Color.orange : Color.green)
+                                            : Color.secondary
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help(q.directMode ? "Hi-Fi 原声直通已开启（点击切换）" : "当前为响度均衡模式（点击开启 Hi-Fi 原声直通）")
+                        }
+                    }
                     Text([track.artist, track.album].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption)
                         .foregroundStyle(.secondary)

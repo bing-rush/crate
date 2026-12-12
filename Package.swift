@@ -22,7 +22,11 @@ let package = Package(
         .target(
             name: "CrateCore",
             dependencies: ["CrateDecoders"],
-            linkerSettings: [.linkedFramework("AVFoundation")]
+            linkerSettings: [
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreAudio"),
+                .linkedFramework("AudioToolbox"),
+            ]
         ),
         // The app: a SwiftUI executable, wrapped into Crate.app by
         // scripts/bundle.sh.

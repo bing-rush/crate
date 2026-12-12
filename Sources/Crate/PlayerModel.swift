@@ -129,6 +129,19 @@ final class PlayerModel: ObservableObject {
     @Published var volume: Float = 1 {
         didSet { player.volume = volume }
     }
+    /// Hi-Fi Direct Mode (default ON): native CoreAudio sample-rate matching +
+    /// bypass ReplayGain attenuation and software limiter.
+    @Published var hiFiDirectMode: Bool = UserDefaults.standard.object(forKey: "hiFiDirectMode") as? Bool ?? true {
+        didSet {
+            if Trial.home == nil {
+                UserDefaults.standard.set(hiFiDirectMode, forKey: "hiFiDirectMode")
+            }
+            player.hiFiDirectMode = hiFiDirectMode
+            streamQuality = player.streamQuality
+        }
+    }
+    /// Real-time codec, bit depth, sample rate, and direct-mode status.
+    @Published private(set) var streamQuality: AudioStreamQuality?
 
     private let library: Library
     private let player: any AudioPlayer
@@ -193,6 +206,7 @@ final class PlayerModel: ObservableObject {
         self.loudnessAnalyzer = LoudnessAnalyzer(store: loudness)
         self.playbackStore = playback
         self.lyricsSource = lyrics
+        player.hiFiDirectMode = self.hiFiDirectMode
         player.onFinished = { [weak self] in self?.trackFinished() }
         menu.follow(self)
     }
@@ -960,6 +974,7 @@ final class PlayerModel: ObservableObject {
         do {
             loadedID = nil
             try player.load(track.url, gain: gain(for: track))
+            streamQuality = player.streamQuality
             loadedID = track.id
             loadedAt = Date()
             currentTime = 0
@@ -1356,6 +1371,7 @@ final class PlayerModel: ObservableObject {
         }
         do {
             try player.load(currentTrack.url, gain: gain(for: currentTrack))
+            streamQuality = player.streamQuality
             loadedID = currentTrack.id
             loadedAt = Date()
         } catch {
