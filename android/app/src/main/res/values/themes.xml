@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copyright (C) 2026 Christian Kierdorf
+  SPDX-License-Identifier: GPL-3.0-or-later
+-->
+<resources>
+    <!-- Only the window frame; everything inside is Compose. The bar
+         colours come from enableEdgeToEdge() in MainActivity: the
+         android:statusBarColor/navigationBarColor attributes are
+         deprecated since Android 15 and flagged by Play. -->
+    <style name="Theme.Crate" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

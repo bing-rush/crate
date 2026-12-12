@@ -1,0 +1,3 @@
+- Practice shows what a track plays more than once: a verse, a refrain, the rounds of a blues. Each such passage has a row under the outline; tap a block to loop that place.
+- Quiet recordings with a few loud peaks, such as radio plays, now play as loud as the rest: a limiter takes back the peaks.
+- Recently Added groups files by the days of your time zone.
