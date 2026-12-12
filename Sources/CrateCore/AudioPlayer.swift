@@ -44,6 +44,8 @@ public protocol AudioPlayer: AnyObject {
     /// matches hardware output sample rate to file native rate, and enables
     /// mastering-grade SRC when resampling is unavoidable.
     var hiFiDirectMode: Bool { get set }
+    /// Bass enhancement intensity (0.0 = off/bypassed, 1.0 = max deep punchy bass).
+    var bassBoost: Double { get set }
     /// Real-time audio stream quality info for the currently loaded file.
     var streamQuality: AudioStreamQuality? { get }
 }
@@ -54,6 +56,10 @@ public extension AudioPlayer {
     func setLoop(_ loop: PracticeLoop?) {}
     var hiFiDirectMode: Bool {
         get { false }
+        set {}
+    }
+    var bassBoost: Double {
+        get { 0 }
         set {}
     }
     var streamQuality: AudioStreamQuality? { nil }

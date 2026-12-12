@@ -124,8 +124,16 @@ struct PlayerBar: View {
             }
 
             HStack(spacing: 6) {
+                Text("BASS")
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(model.bassBoost > 0.01 ? Color.accentColor : Color.secondary)
+                Slider(value: $model.bassBoost, in: 0...1).frame(width: 72)
+                    .help("低音增强：\(Int((model.bassBoost * 100).rounded()))%")
+            }
+
+            HStack(spacing: 6) {
                 Image(systemName: "speaker.fill").foregroundStyle(.secondary)
-                Slider(value: $model.volume, in: 0...1).frame(width: 100)
+                Slider(value: $model.volume, in: 0...1).frame(width: 90)
             }
         }
         .padding(.horizontal, 16)

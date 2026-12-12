@@ -140,6 +140,20 @@ final class PlayerModel: ObservableObject {
             streamQuality = player.streamQuality
         }
     }
+    /// Bass enhancement (0.0 = off, 1.0 = max). Defaults to 0.55 for punchy, deep bass.
+    @Published var bassBoost: Double = UserDefaults.standard.object(forKey: "bassBoost") as? Double ?? 0.55 {
+        didSet {
+            let clamped = min(max(bassBoost, 0), 1)
+            if clamped != bassBoost {
+                bassBoost = clamped
+                return
+            }
+            if Trial.home == nil {
+                UserDefaults.standard.set(clamped, forKey: "bassBoost")
+            }
+            player.bassBoost = clamped
+        }
+    }
     /// Real-time codec, bit depth, sample rate, and direct-mode status.
     @Published private(set) var streamQuality: AudioStreamQuality?
 
@@ -207,6 +221,7 @@ final class PlayerModel: ObservableObject {
         self.playbackStore = playback
         self.lyricsSource = lyrics
         player.hiFiDirectMode = self.hiFiDirectMode
+        player.bassBoost = self.bassBoost
         player.onFinished = { [weak self] in self?.trackFinished() }
         menu.follow(self)
     }

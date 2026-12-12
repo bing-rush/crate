@@ -261,14 +261,28 @@ struct MenuBarPopoverView: View {
             .buttonStyle(.borderless)
             .padding(.vertical, 6)
 
-            // Volume bar
-            HStack(spacing: 8) {
-                Image(systemName: model.volume <= 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 16)
-                Slider(value: $model.volume, in: 0...1)
-                    .controlSize(.small)
+            // Volume & Bass bars
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: model.volume <= 0.01 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, alignment: .leading)
+                    Slider(value: $model.volume, in: 0...1)
+                        .controlSize(.small)
+                }
+                HStack(spacing: 8) {
+                    Text("BASS")
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(model.bassBoost > 0.01 ? Color.accentColor : Color.secondary)
+                        .frame(width: 28, alignment: .leading)
+                    Slider(value: $model.bassBoost, in: 0...1)
+                        .controlSize(.small)
+                    Text("\(Int((model.bassBoost * 100).rounded()))%")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 30, alignment: .trailing)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.bottom, 10)

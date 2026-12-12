@@ -83,6 +83,9 @@ public final class AVAudioEngineBackend: AudioPlayer {
     private let node = AVAudioPlayerNode()
     private let timePitch = AVAudioUnitTimePitch()
     private let gainStage = AVAudioUnitEQ(numberOfBands: 0)
+    /// 3-band audiophile bass boost EQ (60 Hz sub-bass shelf, 110 Hz punch,
+    /// 280 Hz mud-cut). Bypassed when `bassBoost == 0`.
+    private let bassEQ = AVAudioUnitEQ(numberOfBands: 3)
     /// Behind the gain: a measured gain may lift the peak over full
     /// scale by `ReplayGain.limiterReach`.
     private let limiter = LimiterUnit.makeNode()
@@ -120,9 +123,31 @@ public final class AVAudioEngineBackend: AudioPlayer {
             if wasPlaying { play() }
         }
     }
+    /// Bass boost intensity (0.0 = off, 1.0 = max). Defaults to 0.5 for rich punchy bass.
+    public var bassBoost: Double = 0.5 {
+        didSet {
+            let clamped = min(max(bassBoost, 0), 1)
+            if clamped != bassBoost {
+                bassBoost = clamped
+                return
+            }
+            let wasActive = oldValue > 0.001
+            let isActive = clamped > 0.001
+            applyBassBoost()
+            if wasActive != isActive, let current {
+                let pos = currentTime
+                let wasPlaying = playing
+                connectedFileFormat = nil
+                try? connect(for: current.file, url: current.url)
+                restart(current.with(offset: pos, generation: generation, loop: current.loop))
+                if wasPlaying { play() }
+            }
+        }
+    }
     public private(set) var streamQuality: AudioStreamQuality?
     /// Tracks whether the currently connected graph bypassed DSP nodes.
     private var connectedDirectChain = false
+    private var connectedBassActive = false
     /// Prevents configuration-change callback from re-entering while we
     /// intentionally switch the hardware nominal sample rate.
     private var switchingSampleRate = false
@@ -135,8 +160,11 @@ public final class AVAudioEngineBackend: AudioPlayer {
         engine.attach(node)
         engine.attach(timePitch)
         engine.attach(gainStage)
+        engine.attach(bassEQ)
         engine.attach(limiter)
         timePitch.bypass = true
+        configureBassEQ()
+        applyBassBoost()
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
         ) { [weak self] _ in
@@ -252,6 +280,48 @@ public final class AVAudioEngineBackend: AudioPlayer {
         restart(segment.with(offset: start, generation: generation, loop: loop))
     }
 
+    private func configureBassEQ() {
+        // Band 0: Sub-bass low shelf at 60 Hz for deep warmth
+        let sub = bassEQ.bands[0]
+        sub.filterType = .lowShelf
+        sub.frequency = 60
+        sub.bandwidth = 0.7
+        sub.bypass = false
+
+        // Band 1: Mid-bass punch at 110 Hz for kick drum & bassline body
+        let punch = bassEQ.bands[1]
+        punch.filterType = .parametric
+        punch.frequency = 110
+        punch.bandwidth = 1.0
+        punch.bypass = false
+
+        // Band 2: Subtle low-mid clarity cut at 280 Hz to prevent muddiness
+        let clarity = bassEQ.bands[2]
+        clarity.filterType = .parametric
+        clarity.frequency = 280
+        clarity.bandwidth = 1.1
+        clarity.bypass = false
+    }
+
+    private func applyBassBoost() {
+        let amt = Float(min(max(bassBoost, 0), 1))
+        if amt <= 0.001 {
+            bassEQ.bypass = true
+            bassEQ.bands[0].gain = 0
+            bassEQ.bands[1].gain = 0
+            bassEQ.bands[2].gain = 0
+            bassEQ.globalGain = 0
+            return
+        }
+        bassEQ.bypass = false
+        // Up to +8.5 dB sub-bass, +5.0 dB kick punch, -2.0 dB mud cut
+        bassEQ.bands[0].gain = 8.5 * amt
+        bassEQ.bands[1].gain = 5.0 * amt
+        bassEQ.bands[2].gain = -2.0 * amt
+        // Gentle headroom compensation to keep peaks clean & distortion-free
+        bassEQ.globalGain = -3.0 * amt
+    }
+
     private func apply(gain: Double) {
         gainStage.globalGain = Float(min(max(gain, ReplayGain.range.lowerBound), ReplayGain.range.upperBound))
     }
@@ -319,6 +389,7 @@ public final class AVAudioEngineBackend: AudioPlayer {
     private func connect(for file: AVAudioFile, url: URL? = nil) throws {
         let fileFormat = file.processingFormat
         let wantPureDirect = hiFiDirectMode && timePitch.bypass
+        let wantBass = bassBoost > 0.001
 
         if hiFiDirectMode {
             switchingSampleRate = true
@@ -342,6 +413,7 @@ public final class AVAudioEngineBackend: AudioPlayer {
         let sameGraph = connectedFileFormat.map { Self.compatible(fileFormat, $0) } == true
             && connectedFormat.map { Self.compatible(targetFormat, $0) } == true
             && connectedDirectChain == wantPureDirect
+            && connectedBassActive == wantBass
 
         if let url {
             streamQuality = CoreAudioOutputDevice.inspectQuality(
@@ -355,20 +427,34 @@ public final class AVAudioEngineBackend: AudioPlayer {
         engine.disconnectNodeOutput(node)
         engine.disconnectNodeOutput(timePitch)
         engine.disconnectNodeOutput(gainStage)
+        engine.disconnectNodeOutput(bassEQ)
         engine.disconnectNodeOutput(limiter)
 
         if wantPureDirect {
-            // Pure bit-transparent direct path: zero ReplayGain attenuation,
-            // zero software limiter, zero time-pitch DSP.
-            engine.connect(node, to: engine.mainMixerNode, format: targetFormat)
+            if wantBass {
+                engine.connect(node, to: bassEQ, format: targetFormat)
+                engine.connect(bassEQ, to: engine.mainMixerNode, format: targetFormat)
+            } else {
+                // Pure bit-transparent direct path: zero DSP nodes.
+                engine.connect(node, to: engine.mainMixerNode, format: targetFormat)
+            }
         } else if hiFiDirectMode {
-            // Practice tempo/pitch active while keeping ReplayGain & limiter bypassed.
             engine.connect(node, to: timePitch, format: targetFormat)
-            engine.connect(timePitch, to: engine.mainMixerNode, format: targetFormat)
+            if wantBass {
+                engine.connect(timePitch, to: bassEQ, format: targetFormat)
+                engine.connect(bassEQ, to: engine.mainMixerNode, format: targetFormat)
+            } else {
+                engine.connect(timePitch, to: engine.mainMixerNode, format: targetFormat)
+            }
         } else {
             engine.connect(node, to: timePitch, format: targetFormat)
             engine.connect(timePitch, to: gainStage, format: targetFormat)
-            engine.connect(gainStage, to: limiter, format: targetFormat)
+            if wantBass {
+                engine.connect(gainStage, to: bassEQ, format: targetFormat)
+                engine.connect(bassEQ, to: limiter, format: targetFormat)
+            } else {
+                engine.connect(gainStage, to: limiter, format: targetFormat)
+            }
             engine.connect(limiter, to: engine.mainMixerNode, format: targetFormat)
         }
 
@@ -378,6 +464,7 @@ public final class AVAudioEngineBackend: AudioPlayer {
         connectedFormat = targetFormat
         connectedFileFormat = fileFormat
         connectedDirectChain = wantPureDirect
+        connectedBassActive = wantBass
         engine.prepare()
         if wasRunning { try engine.start() }
     }
